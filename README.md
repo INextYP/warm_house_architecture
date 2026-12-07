@@ -1,85 +1,88 @@
-# Базовая настройка
+# warm_house_architecture: сервис умного дома в Kubernetes
 
-## Запуск minikube
+Стенд для отработки эксплуатации: сервис управления отоплением на Spring Boot
+разворачивается в minikube. Приложение, база, брокер и API-шлюз описаны кодом —
+Helm-чартом, Terraform и манифестом OpenAPI для Kusk, — а не собираются руками в
+консоли.
 
-[Инструкция по установке](https://minikube.sigs.k8s.io/docs/start/)
+В репозитории:
+
+```
+smart-home-monolith/   Spring Boot 3.3 приложение (Java 17, JPA, PostgreSQL)
+charts/                Helm-чарт: deployment, service, ingress, HPA, PostgreSQL
+terraform/             minikube-кластер как код: приложение, Kafka, hello-world для шлюза
+api.yaml               OpenAPI с расширениями x-kusk для API Gateway
+```
+
+## Что умеет приложение
+
+HTTP API отопительной системы, `http://localhost:8080/api/heating`:
+
+| Метод | Путь | Действие |
+| --- | --- | --- |
+| GET | `/{id}` | состояние системы отопления |
+| PUT | `/{id}` | обновить параметры |
+| POST | `/{id}/turn-on` | включить |
+| POST | `/{id}/turn-off` | выключить |
+| POST | `/{id}/set-temperature` | задать температуру |
+| GET | `/{id}/current-temperature` | текущая температура с датчика |
+
+Схема таблиц создаётся из `src/main/resources/init.sql` при старте приложения.
+
+## Стек
+
+Java 17, Spring Boot 3.3, Spring Data JPA, PostgreSQL, Docker, Helm, Terraform,
+Kubernetes (minikube), Kusk API Gateway, GitHub Actions.
+
+## Запуск
+
+Нужны `minikube`, `kubectl`, `helm`, `terraform` и `kusk`.
 
 ```bash
 minikube start
-```
-
-## Добавление токена авторизации GitHub
-
-[Получение токена](https://github.com/settings/tokens/new)
-
-```bash
-kubectl create secret docker-registry ghcr --docker-server=https://ghcr.io --docker-username=<github_username> --docker-password=<github_token> -n default
-```
-
-## Установка API GW kusk
-
-[Install Kusk CLI](https://docs.kusk.io/getting-started/install-kusk-cli)
-
-```bash
 kusk cluster install
-```
-
-## Смена адреса образа в helm chart
-
-После того как вы сделали форк репозитория и у вас в репозитории отработал GitHub Action. Вам нужно получить адрес образа <https://github.com/><github_username>/architecture-sprint-3/pkgs/container/architecture-sprint-3
-
-Он выглядит таким образом
-```ghcr.io/<github_username>/architecture-sprint-3:latest```
-
-Замените адрес образа в файле `helm/smart-home-monolith/values.yaml` на полученный файл:
-
-```yaml
-image:
-  repository: ghcr.io/<github_username>/architecture-sprint-3
-  tag: latest
-```
-
-## Настройка terraform
-
-[Установите Terraform](https://yandex.cloud/ru/docs/tutorials/infrastructure-management/terraform-quickstart#install-terraform)
-
-Создайте файл ~/.terraformrc
-
-```hcl
-provider_installation {
-  network_mirror {
-    url = "https://terraform-mirror.yandexcloud.net/"
-    include = ["registry.terraform.io/*/*"]
-  }
-  direct {
-    exclude = ["registry.terraform.io/*/*"]
-  }
-}
-```
-
-## Применяем terraform конфигурацию
-
-```bash
 cd terraform
 terraform init
 terraform apply
 ```
 
-## Настройка API GW
+Terraform разворачивает приложение из локального чарта, Kafka (Bitnami) и
+`hello-world`, к которому привязан маршрут API-шлюза. Проверка шлюза:
 
 ```bash
 kusk deploy -i api.yaml
-```
-
-## Проверяем работоспособность
-
-```bash
 kubectl port-forward svc/kusk-gateway-envoy-fleet -n kusk-system 8080:80
 curl localhost:8080/hello
 ```
 
-## Delete minikube
+Проверка самого приложения:
 
 ```bash
-minikube delete
+kubectl port-forward svc/smart-home-monolith 8080:8080
+curl localhost:8080/api/heating/1
 ```
+
+Если пакет с образом приватный, до `terraform apply` нужен секрет для ghcr:
+
+```bash
+kubectl create secret docker-registry ghcr \
+  --docker-server=ghcr.io \
+  --docker-username=<github_username> \
+  --docker-password=<github_token>
+```
+
+## CI
+
+`.github/workflows/ci.yaml` собирает образ под `linux/amd64` и `linux/arm64` и
+публикует его в `ghcr.io/inextyp/warm_house_architecture:latest`. Чарт ссылается
+на тот же образ, поэтому `terraform apply` подхватывает свежую сборку.
+
+## Ограничения
+
+- Terraform настроен только на контекст `minikube`; для облака нужен отдельный
+  провайдер и состояние в удалённом бэкенде.
+- Пароли базы лежат в `values.yaml` как плейсхолдеры — для реального стенда их
+  место в Secret.
+- Ingress и HPA в чарте выключены: сценарий проверялся через port-forward.
+- Kafka разворачивается, но приложение её пока не использует — это задел под
+  асинхронный обмен с датчиками.
